@@ -5,6 +5,7 @@ import tabOptions from './tabOptions'
 import { useSecureScore } from '../../../../hooks/use-securescore'
 import { CippInfoBar } from '../../../../components/CippCards/CippInfoBar'
 import {
+  Alert,
   Box,
   Button,
   Chip,
@@ -23,9 +24,14 @@ import { useDialog } from '../../../../hooks/use-dialog'
 import { useState } from 'react'
 import { CippTableDialog } from '../../../../components/CippComponents/CippTableDialog'
 import { Menu, MenuItem, ListItemIcon, ListItemText } from '@mui/material'
-import { AllTenantsSecureScoreSummary } from '../../../../components/CippAllTenants/AllTenantsSecureScore'
+import {
+  AllTenantsSecureScoreSummary,
+  AllTenantsSecureScoreTable,
+} from '../../../../components/CippAllTenants/AllTenantsSecureScore'
 import { useSettings } from '../../../../hooks/use-settings'
 import { useRouter } from 'next/navigation'
+import { isMultiTenant } from '../../../../utils/tenant-selection'
+import { getCippError } from '../../../../utils/get-cipp-error'
 
 const Page = () => {
   const currentTenant = useSettings().currentTenant
@@ -113,17 +119,29 @@ const Page = () => {
       maxWidth={false}
     >
       <Grid container spacing={2}>
-        {currentTenant === 'AllTenants' && (
+        {isMultiTenant(currentTenant) && (
           <Grid size={{ xs: 12 }}>
             <AllTenantsSecureScoreSummary />
           </Grid>
         )}
-        {currentTenant !== 'AllTenants' && (
+        {isMultiTenant(currentTenant) && (
+          <Grid size={{ xs: 12 }}>
+            <AllTenantsSecureScoreTable />
+          </Grid>
+        )}
+        {!isMultiTenant(currentTenant) && (
           <>
             <Grid
               size={{ md: 12, xs: 12 }}
-              sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, mb: 2 }}
+              sx={{
+                display: 'flex',
+                justifyContent: 'flex-end',
+                alignItems: 'center',
+                gap: 1,
+                mb: 2,
+              }}
             >
+              {secureScore.controls}
               <Button
                 variant="outlined"
                 startIcon={<CippIcons.Sort />}
@@ -168,71 +186,91 @@ const Page = () => {
                 ))}
               </Menu>
             </Grid>
-            <Grid size={{ md: 12, xs: 12 }}>
-              <CippInfoBar
-                isFetching={secureScore.isFetching}
-                data={[
-                  {
-                    icon: <CippIcons.CheckCircleIcon />,
-                    data: secureScore.translatedData.percentageCurrent + '%',
-                    name: 'Current Score',
-                    color: 'secondary',
-                  },
-                  {
-                    icon: <CippIcons.GlobeAltIcon />,
-                    data: secureScore.translatedData.percentageVsAllTenants + '%',
-                    name: 'Compared score (All Tenants)',
-                    color: 'green',
-                  },
-                  {
-                    icon: <CippIcons.Map />,
-                    data: secureScore.translatedData.percentageVsSimilar + '%',
-                    name: 'Compared score (Similar Tenants)',
-                  },
-                  {
-                    icon: <CippIcons.Score />,
-                    data: `${secureScore.translatedData.currentScore} of ${secureScore.translatedData.maxScore}`,
-                    name: 'Score in points',
-                  },
-                ]}
-              />
-            </Grid>
-            <Grid size={{ md: 3, xs: 12 }}>
-              <CippChartCard
-                isFetching={secureScore.isFetching}
-                title={'Secure Score'}
-                headerAction={
-                  <ToggleButtonGroup
-                    size="small"
-                    exclusive
-                    value={chartMode}
-                    onChange={(_, mode) => mode && setChartMode(mode)}
-                  >
-                    <ToggleButton value="percent">%</ToggleButton>
-                    <ToggleButton value="points">Points</ToggleButton>
-                  </ToggleButtonGroup>
-                }
-                chartSeries={
-                  secureScore.secureScore.isSuccess
-                    ? [
-                        {
-                          name: chartMode === 'percent' ? 'Secure Score %' : 'Secure Score',
-                          data: secureScore.secureScore.data.Results.map((data) => ({
-                            x: timeAgo.format(new Date(data.createdDateTime)),
-                            y:
-                              chartMode === 'percent'
-                                ? Math.round((data.currentScore / data.maxScore) * 10000) / 100
-                                : data.currentScore,
-                          })).reverse(),
-                        },
-                      ]
-                    : []
-                }
-                chartType="area"
-              />
-            </Grid>
+            {secureScore.isError && (
+              <Grid size={{ xs: 12 }}>
+                <Alert
+                  severity="error"
+                  action={
+                    <Button color="inherit" size="small" onClick={secureScore.refetch}>
+                      Retry
+                    </Button>
+                  }
+                >
+                  Could not load Secure Score: {getCippError(secureScore.error)}
+                  {!secureScore.cached && ' Switch to Cached to see the last synced data.'}
+                </Alert>
+              </Grid>
+            )}
+            {!secureScore.isError && (
+              <>
+                <Grid size={{ md: 12, xs: 12 }}>
+                  <CippInfoBar
+                    isFetching={secureScore.isFetching}
+                    data={[
+                      {
+                        icon: <CippIcons.CheckCircleIcon />,
+                        data: secureScore.translatedData.percentageCurrent + '%',
+                        name: 'Current Score',
+                        color: 'secondary',
+                      },
+                      {
+                        icon: <CippIcons.GlobeAltIcon />,
+                        data: secureScore.translatedData.percentageVsAllTenants + '%',
+                        name: 'Compared score (All Tenants)',
+                        color: 'green',
+                      },
+                      {
+                        icon: <CippIcons.Map />,
+                        data: secureScore.translatedData.percentageVsSimilar + '%',
+                        name: 'Compared score (Similar Tenants)',
+                      },
+                      {
+                        icon: <CippIcons.Score />,
+                        data: `${secureScore.translatedData.currentScore} of ${secureScore.translatedData.maxScore}`,
+                        name: 'Score in points',
+                      },
+                    ]}
+                  />
+                </Grid>
+                <Grid size={{ md: 3, xs: 12 }}>
+                  <CippChartCard
+                    isFetching={secureScore.isFetching}
+                    title={'Secure Score'}
+                    headerAction={
+                      <ToggleButtonGroup
+                        size="small"
+                        exclusive
+                        value={chartMode}
+                        onChange={(_, mode) => mode && setChartMode(mode)}
+                      >
+                        <ToggleButton value="percent">%</ToggleButton>
+                        <ToggleButton value="points">Points</ToggleButton>
+                      </ToggleButtonGroup>
+                    }
+                    chartSeries={
+                      secureScore.secureScore.isSuccess
+                        ? [
+                            {
+                              name: chartMode === 'percent' ? 'Secure Score %' : 'Secure Score',
+                              data: secureScore.scores.map((data) => ({
+                                x: timeAgo.format(new Date(data.createdDateTime)),
+                                y:
+                                  chartMode === 'percent'
+                                    ? Math.round((data.currentScore / data.maxScore) * 10000) / 100
+                                    : data.currentScore,
+                              })).reverse(),
+                            },
+                          ]
+                        : []
+                    }
+                    chartType="area"
+                  />
+                </Grid>
+              </>
+            )}
 
-            {currentTenant !== 'AllTenants' &&
+            {!isMultiTenant(currentTenant) &&
+              !secureScore.isError &&
               secureScore.isSuccess &&
               getFilteredControlScores().map((secureScoreControl) => (
                 <Grid size={{ md: 3, xs: 12 }} key={secureScoreControl.controlName}>
@@ -405,6 +443,7 @@ const Page = () => {
                 simpleColumns={['state', 'assignedTo', 'comment', 'updatedBy', 'updatedDateTime']}
               />
             )}
+            {secureScore.syncDialog}
             <CippApiDialog
               createDialog={createDialog}
               title="Confirmation"
@@ -412,6 +451,9 @@ const Page = () => {
                 {
                   type: 'autoComplete',
                   name: 'resolutionType',
+                  multiple: false,
+                  creatable: false,
+                  validators: { required: 'Please select a resolution type' },
                   options: [
                     {
                       value: 'ThirdParty',
@@ -432,6 +474,7 @@ const Page = () => {
                   type: 'textField',
                   name: 'reason',
                   label: 'Reason for change (Mandatory)',
+                  validators: { required: 'Please enter a reason for the change' },
                 },
               ]}
               api={{
@@ -452,7 +495,7 @@ const Page = () => {
 }
 
 Page.getLayout = (page) => (
-  <DashboardLayout>
+  <DashboardLayout tenantGroupSupport={true}>
     <TabbedLayout tabOptions={tabOptions}>{page}</TabbedLayout>
   </DashboardLayout>
 )

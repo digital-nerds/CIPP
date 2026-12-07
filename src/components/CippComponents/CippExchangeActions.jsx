@@ -7,11 +7,28 @@ import CippMailboxCustomAttributeRows, {
   canEditMailboxCustomAttributes,
 } from "./CippMailboxCustomAttributeRows";
 import timezoneList from "../../data/timezoneList.json";
+import { tenantScope } from "../../utils/tenant-selection";
 
 const timezoneOptions = timezoneList.map((tz) => ({
   label: `${tz.standardTime} - ${tz.timezone}`,
   value: tz.standardTime,
 }));
+
+const calendarPermissionLevels = [
+  { value: "Author", label: "Author" },
+  { value: "Contributor", label: "Contributor" },
+  { value: "Editor", label: "Editor" },
+  { value: "Owner", label: "Owner" },
+  { value: "NonEditingAuthor", label: "Non Editing Author" },
+  { value: "PublishingAuthor", label: "Publishing Author" },
+  { value: "PublishingEditor", label: "Publishing Editor" },
+  { value: "Reviewer", label: "Reviewer" },
+  { value: "LimitedDetails", label: "Limited Details" },
+  { value: "AvailabilityOnly", label: "Availability Only" },
+];
+
+// Exchange only sends a sharing notification for these levels
+const notifyLevels = ["AvailabilityOnly", "LimitedDetails", "Reviewer", "Editor"];
 
 export const CippExchangeActions = () => {
   const tenant = useSettings().currentTenant;
@@ -26,7 +43,7 @@ export const CippExchangeActions = () => {
       queryKey: `users-${tenant}`,
       data: {
         Endpoint: "users",
-        tenantFilter: tenant,
+        ...tenantScope(tenant),
         $select: "id,displayName,userPrincipalName,mail",
         $top: 999,
       },
@@ -131,7 +148,67 @@ export const CippExchangeActions = () => {
 
         return {
           mailboxRequests: bulkRequestData,
-          tenantFilter: tenant,
+          ...tenantScope(tenant),
+        };
+      },
+      color: "primary",
+    },
+    {
+      label: "Bulk Add Calendar Permissions",
+      type: "POST",
+      url: "/api/ExecModifyCalPerms",
+      icon: <CippIcons.CalendarMonth />,
+      confirmText: "Add the specified calendar permissions to the selected mailboxes?",
+      multiPost: false,
+      fields: [
+        {
+          type: "autoComplete",
+          name: "calendarUsers",
+          label: "Users to give access",
+          multiple: true,
+          creatable: false,
+          api: userApiConfig,
+          validators: { required: "Select at least one user" },
+        },
+        {
+          type: "autoComplete",
+          name: "permissionLevel",
+          label: "Permission Level",
+          multiple: false,
+          creatable: false,
+          validators: { required: "Select a permission level" },
+          options: calendarPermissionLevels,
+        },
+        {
+          type: "switch",
+          name: "canViewPrivateItems",
+          label: "Delegate with private item access",
+          condition: { field: "permissionLevel", compareType: "valueEq", compareValue: "Editor" },
+        },
+        {
+          type: "switch",
+          name: "sendNotification",
+          label:
+            "Send notification (Availability Only, Limited Details, Reviewer and Editor only)",
+        },
+      ],
+      customDataformatter: (rows, action, formData) => {
+        const mailboxArray = Array.isArray(rows) ? rows : [rows];
+        const level = formData.permissionLevel?.value;
+        const permission = {
+          UserID: formData.calendarUsers,
+          PermissionLevel: level,
+          Modification: "Add",
+          CanViewPrivateItems: level === "Editor" && !!formData.canViewPrivateItems,
+          SendNotificationToUser: notifyLevels.includes(level) && !!formData.sendNotification,
+        };
+        return {
+          mailboxRequests: mailboxArray.map((mailbox) => ({
+            // The object id skips a lookup and is never ambiguous
+            userID: mailbox.ExternalDirectoryObjectId || mailbox.UPN,
+            permissions: [permission],
+          })),
+          ...tenantScope(tenant),
         };
       },
       color: "primary",
@@ -215,7 +292,7 @@ export const CippExchangeActions = () => {
             valueField: "Name",
             queryKey: `RetentionPolicies-${tenant}`,
             data: {
-              tenantFilter: tenant,
+              ...tenantScope(tenant),
             },
           },
         },
@@ -233,7 +310,7 @@ export const CippExchangeActions = () => {
         return {
           PolicyName: policyName,
           Mailboxes: mailboxes,
-          tenantFilter: tenant,
+          ...tenantScope(tenant),
         };
       },
       color: "primary",
@@ -271,6 +348,30 @@ export const CippExchangeActions = () => {
       ],
       confirmText:
         "Are you sure you want to set the global address list state for [UPN]? Changes can take up to 72 hours to take effect.",
+    },
+    {
+      label: "Set Focused Inbox",
+      type: "POST",
+      url: "/api/ExecSetFocusedInbox",
+      icon: <CippIcons.Inbox />,
+      condition: (row) =>
+        row.recipientTypeDetails === "UserMailbox" || row.recipientTypeDetails === "SharedMailbox",
+      data: {
+        ID: "UPN",
+      },
+      fields: [
+        {
+          type: "radio",
+          name: "FocusedInboxOn",
+          label: "Focused Inbox",
+          options: [
+            { label: "On", value: true },
+            { label: "Off", value: false },
+          ],
+          validators: { required: "Please select a Focused Inbox state" },
+        },
+      ],
+      confirmText: "Are you sure you want to set Focused Inbox for [UPN]?",
     },
     {
       label: "Start Managed Folder Assistant",
@@ -369,6 +470,26 @@ export const CippExchangeActions = () => {
       ],
     },
     {
+      label: "Set Mailbox Time Zone",
+      type: "POST",
+      url: "/api/ExecSetMailboxTimeZone",
+      data: { UPN: "UPN", Identity: "ExchangeGuid" },
+      confirmText:
+        "Set the time zone for [UPN]? This updates the mailbox time zone and the working hours time zone. Existing calendar items are not moved; use Migrate Calendar Time Zone for that.",
+      icon: <CippIcons.AccessTime />,
+      fields: [
+        {
+          type: "autoComplete",
+          name: "TimeZone",
+          label: "Time zone",
+          multiple: false,
+          creatable: false,
+          options: timezoneOptions,
+          validators: { required: "Please select a time zone" },
+        },
+      ],
+    },
+    {
       label: "Migrate Calendar Time Zone",
       type: "POST",
       url: "/api/ExecCalendarTimeZoneMigration",
@@ -425,7 +546,7 @@ export const CippExchangeActions = () => {
         });
 
         return mailboxArray.map((mailbox) => ({
-          tenantFilter: mailbox.Tenant || mailbox.tenantFilter || tenant,
+          ...tenantScope(mailbox.Tenant || mailbox.tenantFilter || tenant),
           userid: mailbox.UPN || mailbox.UserPrincipalName,
           Identity: mailbox.ExchangeGuid,
           ...attrs,
@@ -615,3 +736,9 @@ export const CippExchangeActions = () => {
 };
 
 export default CippExchangeActions;
+
+export const actionSearch = {
+  page: "/identity/administration/users/user/exchange",
+  idParam: "userId",
+  useActions: CippExchangeActions,
+};

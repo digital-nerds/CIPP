@@ -45,7 +45,11 @@ import { useSettings } from '../../hooks/use-settings'
 import { parseCippDate } from '../../utils/parse-cipp-date'
 import { isEqual } from 'lodash' // Import lodash for deep comparison
 import { useLicenseBackfill } from '../../hooks/use-license-backfill'
-import { booleanEqualsFilterFn, licenseIncludesFilterFn } from '../../utils/get-cipp-filter-variant'
+import {
+  booleanEqualsFilterFn,
+  licenseExcludesFilterFn,
+  licenseIncludesFilterFn,
+} from '../../utils/get-cipp-filter-variant'
 import { useTableViewMode, useIsNarrowForTables } from '../../hooks/use-breakpoint'
 import { CippMobileCardList } from './CippMobileCardList'
 import { CippPageActionsFab } from '../CippComponents/CippPageActionsFab'
@@ -60,6 +64,8 @@ import {
   sanitizeColumnOrder,
 } from './util-subTables'
 import { attachParentRow, getRowTenant } from '../../utils/resolve-row-templates'
+import { isMultiTenant, isMultiTenantScope } from '../../utils/tenant-selection'
+import { getShowTenantNames, useTenantNames } from '../../utils/tenant-display-names'
 import {
   dispatchRowOpen,
   partitionRowMenuActions,
@@ -268,6 +274,7 @@ const FILTER_FNS = {
     return String(rowValue).toLowerCase().includes(String(value).toLowerCase())
   },
   licenseIncludes: licenseIncludesFilterFn,
+  licenseExcludes: licenseExcludesFilterFn,
   booleanEquals: booleanEqualsFilterFn,
   notContains: (row, columnId, value) => {
     const rowValue = row.getValue(columnId)
@@ -278,7 +285,7 @@ const FILTER_FNS = {
     const stringValue = String(rowValue)
     if (
       stringValue.includes('[object Object]') ||
-      !stringValue.toLowerCase().includes(value.toLowerCase())
+      !stringValue.toLowerCase().includes(String(value).toLowerCase())
     ) {
       return true
     } else {
@@ -311,6 +318,7 @@ const MRT_LOCALIZATION_OVERRIDES = {
   filterNotContains: 'Does Not Contain',
   filterRegex: 'Regex',
   filterLicenseIncludes: 'Includes',
+  filterLicenseExcludes: 'Does Not Include',
   filterBooleanEquals: 'Equals',
   filterCustom: 'Custom',
 }
@@ -389,6 +397,30 @@ const resolveColumnFilterFnName = (col) => {
 
 const MUI_TABLE_HEAD_CELL_PROPS = {
   sx: {
+    // Header controls take no width until hovered (sorting shows while a column is sorted) and labels stay on one
+    // line, so hovering never resizes the header or moves the table
+    '& .Mui-TableHeadCell-Content-Wrapper': {
+      whiteSpace: 'nowrap',
+    },
+    '& .Mui-TableHeadCell-Content-Actions, &[aria-sort="none"] .MuiTableSortLabel-root': {
+      width: 0,
+      minWidth: 0,
+      overflow: 'hidden',
+      opacity: 0,
+    },
+    '&:hover .Mui-TableHeadCell-Content-Actions, &:focus-within .Mui-TableHeadCell-Content-Actions': {
+      width: 'auto',
+      minWidth: 'auto',
+      overflow: 'visible',
+      opacity: 1,
+    },
+    // MRT's own unsorted sort label: flex 0 0 at 3ch, dimmed
+    '&[aria-sort="none"]:hover .MuiTableSortLabel-root, &[aria-sort="none"]:focus-within .MuiTableSortLabel-root': {
+      width: '3ch',
+      minWidth: 'auto',
+      overflow: 'visible',
+      opacity: 0.3,
+    },
     '& .MuiTableCell-root': {
       padding: '8px 16px',
     },
@@ -632,21 +664,34 @@ function renderGlobalFilterModeMenuItemsFn({
 }
 
 function renderColumnFilterModeMenuItemsFn({
+  column,
   internalFilterOptions,
   onSelectFilterMode,
 }) {
-  const customFilterOptions = [
-    {
-      option: 'notContains',
-      label: 'Not Contains',
-      symbol: '!*',
-    },
-    {
-      option: 'regex',
-      label: 'Regex',
-      symbol: '(.*)',
-    },
-  ]
+  // A column that lists its own modes (e.g. Assigned Licenses) only gets those; the text modes
+  // below throw on its array filter value.
+  const columnModes = column?.columnDef?.columnFilterModeOptions
+  const customFilterOptions = columnModes
+    ? columnModes
+        .filter((mode) => !internalFilterOptions.some(({ option }) => option === mode))
+        .map((mode) => ({
+          option: mode,
+          label:
+            MRT_LOCALIZATION_OVERRIDES[`filter${mode[0].toUpperCase()}${mode.slice(1)}`] ?? mode,
+          symbol: '',
+        }))
+    : [
+        {
+          option: 'notContains',
+          label: 'Not Contains',
+          symbol: '!*',
+        },
+        {
+          option: 'regex',
+          label: 'Regex',
+          symbol: '(.*)',
+        },
+      ]
 
   const combinedFilterOptions = [
     ...internalFilterOptions,
@@ -720,6 +765,9 @@ export const CippDataTable = (props) => {
     cellRenderers,
     persistenceKey,
     parentRow,
+    // The page's main table: it follows ?search= and ?open=<row id> in the URL. Tables in
+    // drawers and dialogs leave it off so a link does not leak into them.
+    deepLink = false,
   } = props
 
   // Create a map of column IDs to their filterType for quick lookup.
@@ -780,13 +828,20 @@ export const CippDataTable = (props) => {
   const [columnFilterFns, setColumnFilterFns] = useState({})
   const waitingBool = api?.url ? true : false
 
+  const router = useRouter()
+  const linkedSearch =
+    deepLink && typeof router.query?.search === 'string'
+      ? router.query.search
+      : ''
+  const linkedRowId =
+    deepLink && typeof router.query?.open === 'string' ? router.query.open : ''
+  const linkedRowOpened = useRef(false)
   const [activeFilters, setActiveFilters] = useState({ graph: null, table: null })
-  const [searchValue, setSearchValue] = useState('')
+  const [searchValue, setSearchValue] = useState(linkedSearch)
   const restoredFiltersRef = useRef(new Set())
   const searchFocusRef = useRef(null)
 
   const settings = useSettings()
-  const router = useRouter()
   const routerPageName = router.pathname.split('/').slice(1).join('/')
   const pageName = persistenceKey ?? (isInDialog ? '' : routerPageName)
   // The user's saved column selection for this page. Always layered over a full default
@@ -796,6 +851,8 @@ export const CippDataTable = (props) => {
   const preferredColumnVisibility = pageName
     ? settings?.columnDefaults?.[pageName]
     : undefined
+  const savedColumnOrder = pageName ? settings?.columnOrderDefaults?.[pageName] : undefined
+  const tenantNames = useTenantNames(getShowTenantNames(settings, pageName))
 
   // 'cards' below the md breakpoint (or when forced via settings/prop), 'table' otherwise.
   // simple tables always resolve to 'table'.
@@ -848,7 +905,7 @@ export const CippDataTable = (props) => {
         : api.data),
       // AllTenants Graph cache reads are always served in bounded pages, whatever the page or a saved preset sends.
       ...(api.url === '/api/ListGraphRequest' &&
-        api.data?.tenantFilter === 'AllTenants' && { manualPagination: true }),
+        isMultiTenantScope(api.data) && { manualPagination: true }),
       ...(cacheAction && { [cacheAction]: true }),
     },
     queryKey: requestQueryKey,
@@ -1023,7 +1080,7 @@ export const CippDataTable = (props) => {
       return
     }
 
-    const schemaKey = computeSchemaKey(usedData)
+    const schemaKey = `${computeSchemaKey(usedData)}|${tenantNames ? 'names' : ''}`
     // Skip expensive column generation if the schema hasn't changed.
     if (schemaKey === prevSchemaKeyRef.current && usedColumns.length > 0) {
       return
@@ -1031,7 +1088,7 @@ export const CippDataTable = (props) => {
     prevSchemaKeyRef.current = schemaKey
 
     // Inlined, the column closures would keep this render's scope and, through usedColumns, every earlier one.
-    const apiColumns = /*#__NOINLINE__*/ utilColumnsFromAPI(usedData)
+    const apiColumns = /*#__NOINLINE__*/ utilColumnsFromAPI(usedData, tenantNames)
 
     // Apply custom filterFn to columns that have filterType === 'equal'
     const enhancedApiColumns = apiColumns.map((col) => {
@@ -1048,7 +1105,7 @@ export const CippDataTable = (props) => {
     let newVisibility = { ...columnVisibility }
 
     // Check if we're in AllTenants mode and data has Tenant property
-    const isAllTenants = settings?.currentTenant === 'AllTenants'
+    const isAllTenants = isMultiTenant(settings?.currentTenant)
     const hasTenantProperty = usedData.some(
       (row) => row && typeof row === 'object' && 'Tenant' in row
     )
@@ -1099,7 +1156,11 @@ export const CippDataTable = (props) => {
             ...subTableIds,
           ]),
         ]
-        setColumnOrder(orderColumnsBySelection(allIds, finalResolvedColumns))
+        setColumnOrder(
+          orderColumnsBySelection(allIds, [
+            ...new Set([...(savedColumnOrder ?? []), ...finalResolvedColumns]),
+          ])
+        )
       }
     } else {
       const providedColumnKeys = new Set(
@@ -1125,6 +1186,14 @@ export const CippDataTable = (props) => {
         }
       }
     }
+    if (configuredSimpleColumns.length === 0 && savedColumnOrder?.length) {
+      setColumnOrder(
+        orderColumnsBySelection(
+          finalColumns.map((col) => col.id).filter(Boolean),
+          savedColumnOrder
+        )
+      )
+    }
     // Saved preferred columns win over the defaults above. Fields the preference never
     // saw (a different tenant's schema) keep the default computed for this table.
     if (
@@ -1146,6 +1215,7 @@ export const CippDataTable = (props) => {
     filterTypeMap,
     subTables,
     preferredColumnVisibility,
+    tenantNames,
   ])
 
   // Previous-value refs for the guards below: CippDataTable is the single owner of this
@@ -1491,7 +1561,7 @@ export const CippDataTable = (props) => {
     (action, rowOriginal, closeMenu = () => {}) => {
       const scopeToRowTenant = () => {
         const tenant = getRowTenant(getActionRow(rowOriginal), settings.currentTenant)
-        if (settings.currentTenant === 'AllTenants' && tenant && tenant !== 'AllTenants') {
+        if (isMultiTenant(settings.currentTenant) && tenant && !isMultiTenant(tenant)) {
           settings.handleUpdate({
             currentTenant: tenant,
           })
@@ -1547,12 +1617,29 @@ export const CippDataTable = (props) => {
     setContextRow(null)
   }, [])
 
+  // ?open=<row id> opens that row's drawer once the row has loaded, once per visit.
+  useEffect(() => {
+    if (
+      !linkedRowId ||
+      linkedRowOpened.current ||
+      !offCanvas ||
+      !Array.isArray(memoizedData)
+    ) {
+      return
+    }
+    const match = memoizedData.find((row) => String(row?.id) === linkedRowId)
+    if (match) {
+      linkedRowOpened.current = true
+      openRowOffCanvas(match)
+    }
+  }, [linkedRowId, memoizedData, offCanvas, openRowOffCanvas])
+
   const handleRowOpenNewTab = useCallback(
     (rowOriginal) => {
       const actionRow = getActionRow(rowOriginal)
       const tenant = getRowTenant(actionRow, settings.currentTenant)
       const rowTenant =
-        tenant && tenant !== 'AllTenants' ? tenant : undefined
+        tenant && !isMultiTenant(tenant) ? tenant : undefined
       const dispatchOptions = {
         fallbackTenant: rowTenant,
         currentTenant: settings.currentTenant,
@@ -1575,7 +1662,7 @@ export const CippDataTable = (props) => {
       const actionRow = getActionRow(rowOriginal)
       const tenant = getRowTenant(actionRow, settings.currentTenant)
       const rowTenant =
-        tenant && tenant !== 'AllTenants' ? tenant : undefined
+        tenant && !isMultiTenant(tenant) ? tenant : undefined
       return {
         actionRow,
         rowTenant,
@@ -1987,6 +2074,7 @@ export const CippDataTable = (props) => {
     enableRowVirtualization: true,
     enableColumnVirtualization: true,
     enableColumnResizing: true,
+    enableColumnOrdering: true,
     columnResizeMode: 'onChange',
     rowVirtualizerOptions: {
       overscan: 5,

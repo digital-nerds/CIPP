@@ -11,6 +11,16 @@ import Link from 'next/link'
 import { getEnterpriseAppListActions } from '../../../../components/CippComponents/EnterpriseAppActions.jsx'
 import { ApiGetCall } from '../../../../api/ApiCall'
 import { getRowTenant } from '../../../../utils/resolve-row-templates'
+import {
+  useAppSignInActivity,
+  appSignInActivityColumns,
+  appSignInActivityFilters,
+} from '../../../../hooks/use-app-sign-in-activity'
+import vendorTenantList from '../../../../data/vendorTenantList.json'
+
+const microsoftTenantIds = vendorTenantList
+  .filter((vendor) => vendor.vendorType === 'Microsoft')
+  .map((vendor) => vendor.vendorTenantId)
 
 const Page = () => {
   const pageTitle = 'Enterprise Applications'
@@ -40,6 +50,7 @@ const Page = () => {
   }
 
   const actions = getEnterpriseAppListActions(canWriteApplication, isHomeTenantApp)
+  const signInActivity = useAppSignInActivity(tenant)
 
   const offCanvas = {
     extendedInfoFields: [
@@ -66,15 +77,17 @@ const Page = () => {
     'homepage',
     'passwordCredentials',
     'keyCredentials',
+    // Sign-in activity is read per tenant from the CIPP DB, so it is not shown for All Tenants.
+    ...(signInActivity.enabled ? appSignInActivityColumns : []),
   ]
 
   const apiParams = {
     Endpoint: 'servicePrincipals',
     $select:
       'id,appId,displayName,createdDateTime,accountEnabled,homepage,publisherName,signInAudience,replyUrls,verifiedPublisher,info,applicationTemplateId,appOwnerOrganizationId,tags,passwordCredentials,keyCredentials',
-    // Entra's default 'Enterprise Applications' view; Microsoft first-party apps are most of every tenant's SPs.
+    // By owner, not Entra's integrated-app tag: service principals created through Graph, as CIPP deploys apps, lack it.
     ...(!showMicrosoftApps && {
-      $filter: "tags/any(t:t eq 'WindowsAzureActiveDirectoryIntegratedApp')",
+      $filter: `not(appOwnerOrganizationId in (${microsoftTenantIds.join(', ')}))`,
     }),
     $count: true,
     $top: 999,
@@ -88,6 +101,7 @@ const Page = () => {
       value: [{ id: 'tags', value: 'HideApp' }],
       type: 'column',
     },
+    ...(signInActivity.enabled ? appSignInActivityFilters : []),
   ]
 
   return (
@@ -128,6 +142,7 @@ const Page = () => {
       }
       actions={actions}
       offCanvas={offCanvas}
+      dataTransform={signInActivity.dataTransform}
       rowOpen={{
         link: '/tenant/administration/applications/enterprise-app?spId=[id]&tenantFilter=[Tenant]',
         condition: (row) => Boolean(row?.id),
@@ -150,7 +165,7 @@ const Page = () => {
 }
 
 Page.getLayout = (page) => (
-  <DashboardLayout>
+  <DashboardLayout tenantGroupSupport={true}>
     <TabbedLayout tabOptions={tabOptions}>{page}</TabbedLayout>
   </DashboardLayout>
 )

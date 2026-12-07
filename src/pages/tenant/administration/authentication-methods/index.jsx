@@ -6,6 +6,7 @@ import { CippTablePage } from "../../../../components/CippComponents/CippTablePa
 import CippFormComponent from "../../../../components/CippComponents/CippFormComponent.jsx";
 import { Box } from "@mui/material";
 import { useSettings } from "../../../../hooks/use-settings.js";
+import { isMultiTenant } from "../../../../utils/tenant-selection";
 
 const Page = () => {
   const pageTitle = "Policies";
@@ -183,12 +184,27 @@ const Page = () => {
         rowDefaultPath: "includeTargets.0.isUsableForSignIn",
       },
     ],
+    // Password (preview, MC1437671): the only setting CIPP writes on this method
+    Password: [
+      {
+        type: "switch",
+        name: "PasswordAllowChangeAfterSecureSignIn",
+        label: "Allow password change after secure sign-in (Preview)",
+        rowDefaultPath: "allowPasswordChangeAfterSecureSignIn",
+      },
+    ],
   };
+
+  // Password is the base credential: its state and targeting are never changed from CIPP
+  const isNotPassword = (row) => !isId(row, "Password");
 
   // Look up the field set for whichever method this row is
   const getMethodFields = (row) => {
     const methodId = Object.keys(methodFieldDefs).find((id) => isId(row, id));
-    return [...(methodId ? methodFieldDefs[methodId] : []), excludeGroupsField];
+    return [
+      ...(methodId ? methodFieldDefs[methodId] : []),
+      ...(isNotPassword(row) ? [excludeGroupsField] : []),
+    ];
   };
 
   const getNested = (obj, path) =>
@@ -200,7 +216,7 @@ const Page = () => {
   // Field names match the backend parameter names, so methodFieldDefs is the single source of truth.
   const buildConfigBody = (row, formData) => {
     const body = {
-      tenantFilter: tenant === "AllTenants" && row?.Tenant ? row.Tenant : tenant,
+      tenantFilter: isMultiTenant(tenant) && row?.Tenant ? row.Tenant : tenant,
       id: row?.id,
       state: row?.state,
     };
@@ -228,6 +244,7 @@ const Page = () => {
       icon: <CippIcons.Check />,
       url: "/api/SetAuthMethod",
       data: { state: "!enabled", id: "id" },
+      condition: isNotPassword,
       confirmText: "Are you sure you want to enable this policy?",
       multiPost: false,
     },
@@ -237,6 +254,7 @@ const Page = () => {
       icon: <CippIcons.Block />,
       url: "/api/SetAuthMethod",
       data: { state: "!disabled", id: "id" },
+      condition: isNotPassword,
       confirmText: "Are you sure you want to disable this policy?",
       multiPost: false,
     },
@@ -245,6 +263,7 @@ const Page = () => {
       type: "POST",
       icon: <CippIcons.UserGroupIcon />,
       url: "/api/SetAuthMethod",
+      condition: isNotPassword,
       confirmText: 'Select one or more groups for "[id]".',
       fields: [
         {
@@ -261,7 +280,7 @@ const Page = () => {
       customDataformatter: (row, action, formData) => {
         const selectedGroups = Array.isArray(formData?.groupTargets) ? formData.groupTargets : [];
         return {
-          tenantFilter: tenant === "AllTenants" && row?.Tenant ? row.Tenant : tenant,
+          tenantFilter: isMultiTenant(tenant) && row?.Tenant ? row.Tenant : tenant,
           state: row?.state,
           id: row?.id,
           GroupIds: selectedGroups.map((group) => group.value).filter(Boolean),
@@ -275,9 +294,10 @@ const Page = () => {
       icon: <CippIcons.Public />,
       url: "/api/SetAuthMethod",
       hideBulk: true,
+      condition: isNotPassword,
       confirmText: 'Are you sure you want to scope "[id]" to all users?',
       customDataformatter: (row) => ({
-        tenantFilter: tenant === "AllTenants" && row?.Tenant ? row.Tenant : tenant,
+        tenantFilter: isMultiTenant(tenant) && row?.Tenant ? row.Tenant : tenant,
         state: row?.state,
         id: row?.id,
         GroupIds: ["all_users"],
